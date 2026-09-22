@@ -611,6 +611,19 @@ ESPHome config):
    race and added a raw `lv_obj_invalidate()` call to force a redraw --
    that didn't fix the bug and caused a real regression, an apparent
    crash/reboot; it was reverted.)
+8. ~~Periodic crash/reboot every ~2.5 minutes while connected~~ **Resolved**.
+   Real hardware logs showed the scale streaming identical weight values at
+   10-20Hz (e.g. constant -50.3g when a tared cup was removed). Because
+   `handle_frame_()` marked `weight_dirty_ = true` on every packet
+   unconditionally, every single frame triggered ESPHome sensor publishing,
+   two dynamic heap allocations (`str_sprintf` in YAML for weight and flow),
+   two LVGL label updates, and outbound TCP Wi-Fi packets to Home Assistant.
+   On an ESP32 running Wi-Fi, NimBLE, and an ILI9342 framebuffer concurrently,
+   this packet flood exhausted internal DRAM and socket buffers, causing
+   periodic crashes and UI unresponsiveness. Fixed by deduplicating weight
+   updates in `handle_frame_()` (only marking dirty if weight delta >= 0.05g
+   or on a 1-second heartbeat), bounding `rx_buffer_` to 256 bytes, and adding
+   sanity checks to `payload_len` (>64 bytes dropped) to prevent stream desync.
 
 ## Files included in this handoff
 

@@ -1,6 +1,7 @@
 #include "timemore_dot.h"
 #include "esphome/core/log.h"
 
+#include <cmath>
 #include <esp32-hal-bt.h>
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
@@ -292,6 +293,7 @@ void TimemoreDot::on_disconnect() {
   // frozen. Zero it out rather than leaving it alone.
   pending_weight_ = 0.0f;
   weight_dirty_ = true;
+  last_weight_report_ms_ = 0;
   mark_for_reconnect_();
 }
 
@@ -371,6 +373,13 @@ void TimemoreDot::on_notify(const uint8_t *data, size_t length) {
 
   rx_buffer_.insert(rx_buffer_.end(), data, data + length);
 
+  // Guard against runaway buffer growth from corrupted stream desync
+  if (rx_buffer_.size() > 256) {
+    ESP_LOGW(TAG, "rx_buffer_ exceeded 256 bytes, clearing to resync");
+    rx_buffer_.clear();
+    return;
+  }
+
   // Frame: A5 5A [class] [type] [len_hi len_lo] [payload...] [crc_hi crc_lo]
   // total length = payload len + 8. CRC bytes are not verified here, same
   // as the reference driver -- see the CRC comment above TARE_FRAME.
@@ -383,6 +392,14 @@ void TimemoreDot::on_notify(const uint8_t *data, size_t length) {
     }
 
     uint16_t payload_len = (static_cast<uint16_t>(rx_buffer_[4]) << 8) | rx_buffer_[5];
+    // Sanity check: valid Timemore Dot frames have small payloads (weight is 9,
+    // battery is 2). If payload_len is suspiciously large, we hit a false A5 5A
+    // sync inside payload data -- drop one byte and continue to find real header.
+    if (payload_len > 64) {
+      rx_buffer_.erase(rx_buffer_.begin());
+      continue;
+    }
+
     size_t frame_len = static_cast<size_t>(payload_len) + 8;
     if (rx_buffer_.size() < frame_len)
       break;  // rest of the frame hasn't arrived yet
@@ -403,8 +420,17 @@ void TimemoreDot::handle_frame_(const uint8_t *payload, size_t payload_len, uint
     int32_t raw = (static_cast<int32_t>(payload[0]) << 24) | (static_cast<int32_t>(payload[1]) << 16) |
                   (static_cast<int32_t>(payload[2]) << 8) | static_cast<int32_t>(payload[3]);
     float grams = raw / 10.0f;
-    pending_weight_ = grams;
-    weight_dirty_ = true;
+    uint32_t now = millis();
+    // Throttle duplicate weight readings: the scale streams identical values at 10-20Hz.
+    // Constantly publishing unchanged values floods the ESPHome loop, dynamic string
+    // heap allocations (str_sprintf in YAML), LVGL redraws, and Wi-Fi API network queues,
+    // which starves the ESP32's internal RAM and causes memory crashes.
+    // Only flag dirty if weight changed by >= 0.05g, or periodically (1000ms heartbeat).
+    if (std::abs(grams - pending_weight_.load()) >= 0.05f || (now - last_weight_report_ms_ >= 1000)) {
+      pending_weight_ = grams;
+      weight_dirty_ = true;
+      last_weight_report_ms_ = now;
+    }
   } else if (frame_class == 0x01 && frame_type == 0x05 && payload_len >= 2) {
     // payload[0] is a fixed status/category byte (0x02 in the reference
     // driver's own capture), NOT the battery level -- confirmed against
@@ -412,8 +438,11 @@ void TimemoreDot::handle_frame_(const uint8_t *payload, size_t payload_len, uint
     // percentage from payload[1]. Reading payload[0] here instead was why
     // the battery sensor always showed the same fixed value on real
     // hardware regardless of the scale's actual charge.
-    pending_battery_ = payload[1];
-    battery_dirty_ = true;
+    uint8_t battery = payload[1];
+    if (battery != pending_battery_.load()) {
+      pending_battery_ = battery;
+      battery_dirty_ = true;
+    }
   } else {
     ESP_LOGV(TAG, "Unhandled frame class=0x%02X type=0x%02X len=%u", frame_class, frame_type,
              static_cast<unsigned>(payload_len));

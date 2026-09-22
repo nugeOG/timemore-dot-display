@@ -209,6 +209,7 @@ class TimemoreDot : public Component {
   // land as exactly one protocol frame, so we buffer and slice frames out
   // by their length field rather than assuming a 1:1 mapping.
   std::vector<uint8_t> rx_buffer_;
+  uint32_t last_weight_report_ms_{0};
 };
 
 // Exposes tare() as a regular ESPHome button entity (platform: timemore_dot
