@@ -594,23 +594,29 @@ ESPHome config):
 6. Repo created: [github.com/nugeOG/timemore-dot-display](https://github.com/nugeOG/timemore-dot-display)
    (private).
 7. ~~Display stuck on disconnected screen despite a healthy BLE
-   connection~~ **Resolved**. `connected_`/`connected_sensor_` only
-   flipped true once `on_notify()` saw a first parsed weight/battery
-   frame -- but an idle scale sitting at 0.0g with no weight perturbation
-   emits no notifications on its own, so that could go on indefinitely.
-   Confirmed on real hardware: the scale's own LED went solid white
-   (its own "connected" indicator) while the display's `disconnected_view`
-   never cleared. Power-cycling the scale "fixed" it only because
-   pressing the physical power button perturbs the load cell enough to
-   trigger a frame. Fixed in `connect_()`: the connected state is now set
-   right after the notify subscription succeeds (also now checking
-   `subscribe()`'s return value, previously ignored), and a handshake/poll
-   frame is sent immediately after connecting so an idle scale reports
-   its state right away rather than waiting for its own next periodic
-   frame. (An earlier, incorrect theory blamed an ESPHome/LVGL redraw
-   race and added a raw `lv_obj_invalidate()` call to force a redraw --
-   that didn't fix the bug and caused a real regression, an apparent
-   crash/reboot; it was reverted.)
+   connection~~ **Resolved**. Real hardware logs showed that while the
+   BLE link connected, bonded, and actively streamed weight updates (e.g.
+   273.1g, 592.0g), the display remained stuck on `disconnected_view` on the
+   first connection after boot and only cleared if the user power-cycled the
+   scale. Root-caused to the UI architecture: the interface was structured as
+   a single page (`main_page`) with two full-screen (320x240) overlapping
+   transparent containers (`connected_view` and `disconnected_view`). On first
+   connect, `ble_connected` attempted to toggle `LV_OBJ_FLAG_HIDDEN` on both
+   containers while the 1s SNTP clock and BLE status sensors concurrently updated
+   child labels right as the main task recovered from NimBLE's blocking ~3.3s
+   connect call. Because `disconnected_view` was declared after `connected_view`
+   in the widget list, its Z-order sat on top, and any dropped redraw left the
+   disconnected prompt visible indefinitely.
+   Fixed by migrating to native LVGL multi-page navigation:
+   - Shared status bar icons (`lbl_wifi_icon`, `lbl_bt_icon`, `lbl_battery_icon`,
+     `lbl_battery_pct`) placed in LVGL's `top_layer` (always on top, zero overlap).
+   - Distinct pages: `disconnected_page` (Page 0, active at boot) and
+     `connected_page` (Page 1, active while connected).
+   - Switching performed via native `lvgl.page.show: connected_page` /
+     `disconnected_page`, which loads the entire active screen cleanly via
+     `lv_scr_load_anim` with zero container fights or hidden flag races.
+   - Added `connected_sensor_->publish_initial_state(false)` in
+     `TimemoreDot::setup()` so `ble_connected` initializes in a clean `OFF` state.
 8. ~~Periodic crash/reboot every ~2.5 minutes while connected~~ **Resolved**.
    Real hardware logs showed the scale streaming identical weight values at
    10-20Hz (e.g. constant -50.3g when a tared cup was removed). Because

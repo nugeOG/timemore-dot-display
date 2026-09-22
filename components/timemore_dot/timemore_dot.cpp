@@ -65,6 +65,9 @@ void TimemoreDot::setup() {
   // the BLE stack, once wifi is confirmed connected rather than just past
   // its own setup().
   ESP_LOGI(TAG, "TimemoreDot::setup() entered, deferring BLE start until wifi connects");
+  if (connected_sensor_ != nullptr) {
+    connected_sensor_->publish_initial_state(false);
+  }
 }
 
 void TimemoreDot::start_ble_stack_() {

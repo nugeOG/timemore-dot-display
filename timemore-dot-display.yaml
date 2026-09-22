@@ -301,25 +301,16 @@ binary_sensor:
               id: lbl_bt_icon
               text: !lambda 'return std::string(x ? "\U0000E1A8" : "\U0000E1A9");'
               text_color: !lambda 'return x ? lv_color_hex(0x5DCAA5) : lv_color_hex(0x7A7A76);'
-          # Swap between the main (weight/timer) view and the full-screen
-          # "not connected" prompt -- see scale-display-lvgl.yaml for both
-          # containers.
-          - lvgl.obj.update:
-              id: connected_view
-              hidden: !lambda 'return !x;'
-          # The small status-row clock is only redundant while
-          # disconnected_view's own large clock is showing -- keep it
-          # visible on the normal connected_view, which has no clock of
-          # its own.
-          - lvgl.label.update:
-              id: lbl_time
-              hidden: !lambda 'return !x;'
-          - lvgl.label.update:
-              id: lbl_date
-              hidden: !lambda 'return !x;'
-          - lvgl.obj.update:
-              id: disconnected_view
-              hidden: !lambda 'return x;'
+          # Swap between the connected scale page and the full-screen
+          # disconnected prompt page via native LVGL page navigation --
+          # see scale-display-lvgl.yaml.
+          - if:
+              condition:
+                lambda: 'return x;'
+              then:
+                - lvgl.page.show: connected_page
+              else:
+                - lvgl.page.show: disconnected_page
 
 text_sensor:
   - platform: timemore_dot
