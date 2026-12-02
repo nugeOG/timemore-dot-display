@@ -44,7 +44,7 @@ class TimemoreDotClientCallbacks : public NimBLEClientCallbacks {
  public:
   explicit TimemoreDotClientCallbacks(TimemoreDot *parent) : parent_(parent) {}
   void onConnect(NimBLEClient *client) override { parent_->on_connect(); }
-  void onDisconnect(NimBLEClient *client, int reason) override { parent_->on_disconnect(); }
+  void onDisconnect(NimBLEClient *client, int reason) override { parent_->on_disconnect(reason); }
 
  protected:
   TimemoreDot *parent_;
@@ -54,10 +54,42 @@ class TimemoreDotScanCallbacks : public NimBLEScanCallbacks {
  public:
   explicit TimemoreDotScanCallbacks(TimemoreDot *parent) : parent_(parent) {}
   void onResult(const NimBLEAdvertisedDevice *device) override { parent_->on_scan_result(device); }
+  void onScanEnd(const NimBLEScanResults &results, int reason) override { parent_->on_scan_end(reason); }
 
  protected:
   TimemoreDot *parent_;
 };
+
+// Publish cadence for the periodic diagnostic sensors (scan active, adverts
+// seen, scale last seen).
+static const uint32_t DIAG_INTERVAL_MS = 30000;
+
+static const char *disconnect_reason_text(int reason) {
+  switch (reason) {
+    case 0x208:
+      return "supervision timeout";
+    case 0x213:
+      return "remote user terminated";
+    case 0x214:
+      return "remote low resources";
+    case 0x215:
+      return "remote power off";
+    case 0x216:
+      return "local host terminated";
+    case 0x222:
+      return "LL response timeout";
+    case 0x23B:
+      return "unacceptable conn params";
+    case 0x23E:
+      return "failed to establish";
+    case 0x205:
+      return "authentication failure";
+    case 0x206:
+      return "key missing";
+    default:
+      return "other";
+  }
+}
 
 void TimemoreDot::setup() {
   // Deliberately does nothing heavy here -- see start_ble_stack_()'s
@@ -168,9 +200,11 @@ void TimemoreDot::set_status_(BleStatus status) {
 }
 
 void TimemoreDot::on_scan_result(const NimBLEAdvertisedDevice *device) {
+  adverts_seen_++;
   if (!device->haveName() || device->getName().rfind(DEVICE_NAME_PREFIX, 0) != 0)
     return;
 
+  last_scale_seen_ms_ = millis();
   ESP_LOGI(TAG, "Found %s (%s), will connect from loop()", device->getName().c_str(),
            device->getAddress().toString().c_str());
   pending_address_ = device->getAddress();
@@ -283,8 +317,18 @@ void TimemoreDot::connect_(const NimBLEAddress &address) {
 
 void TimemoreDot::on_connect() { ESP_LOGI(TAG, "Connected to %s", target_address_.c_str()); }
 
-void TimemoreDot::on_disconnect() {
-  ESP_LOGW(TAG, "Disconnected from %s", target_address_.c_str());
+void TimemoreDot::on_scan_end(int reason) {
+  // The scan is started with no duration, so it should only end when
+  // loop() stops it to connect. Anything else means it stopped by itself.
+  ESP_LOGW(TAG, "BLE scan ended (reason=%d)", reason);
+}
+
+void TimemoreDot::on_disconnect(int reason) {
+  ESP_LOGW(TAG, "Disconnected from %s, reason=0x%03X (%s)", target_address_.c_str(), reason,
+           disconnect_reason_text(reason));
+  last_disconnect_reason_ = reason;
+  disconnect_count_++;
+  disconnect_dirty_ = true;
   connected_ = false;
   write_char_ = nullptr;
   rx_buffer_.clear();
@@ -317,6 +361,7 @@ void TimemoreDot::loop() {
     };
     status_sensor_->publish_state(STATUS_TEXT[static_cast<int>(pending_status_.load())]);
   }
+  publish_diagnostics_();
 
   if (!ble_started_) {
     // wifi::global_wifi_component is always non-null once the wifi
@@ -358,6 +403,40 @@ void TimemoreDot::loop() {
   if (marked_for_reconnect_ && !scanning_ && millis() - last_reconnect_attempt_ > RECONNECT_INTERVAL_MS) {
     last_reconnect_attempt_ = millis();
     start_scan_();
+  }
+}
+
+void TimemoreDot::publish_diagnostics_() {
+  if (disconnect_dirty_.exchange(false)) {
+    if (disconnect_count_sensor_ != nullptr)
+      disconnect_count_sensor_->publish_state(disconnect_count_.load());
+    if (last_disconnect_sensor_ != nullptr) {
+      int reason = last_disconnect_reason_.load();
+      char buf[48];
+      snprintf(buf, sizeof(buf), "0x%03X %s", reason, disconnect_reason_text(reason));
+      last_disconnect_sensor_->publish_state(buf);
+    }
+  }
+
+  // Everything below needs NimBLE initialised (scan_callbacks_ is only set
+  // once init() succeeds).
+  if (scan_callbacks_ == nullptr)
+    return;
+  uint32_t now = millis();
+  if (now - last_diag_publish_ms_ < DIAG_INTERVAL_MS)
+    return;
+  last_diag_publish_ms_ = now;
+
+  bool active = NimBLEDevice::getScan()->isScanning();
+  if (scanning_ && !active)
+    ESP_LOGW(TAG, "Scan should be running but NimBLE reports it stopped");
+  if (scanning_sensor_ != nullptr)
+    scanning_sensor_->publish_state(active);
+  if (adverts_seen_sensor_ != nullptr)
+    adverts_seen_sensor_->publish_state(adverts_seen_.load());
+  if (scale_last_seen_sensor_ != nullptr) {
+    uint32_t seen = last_scale_seen_ms_.load();
+    scale_last_seen_sensor_->publish_state(seen == 0 ? NAN : (now - seen) / 1000.0f);
   }
 }
 

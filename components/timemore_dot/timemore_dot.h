@@ -75,6 +75,16 @@ class TimemoreDot : public Component {
   void set_connected_sensor(binary_sensor::BinarySensor *s) { connected_sensor_ = s; }
   void set_status_sensor(text_sensor::TextSensor *s) { status_sensor_ = s; }
 
+  // Diagnostics (all optional -- nothing changes if they aren't configured).
+  // Added to tell apart the causes behind intermittent "display lost the
+  // scale" reports: an ESP32 reboot, the scale hanging up, a link timeout,
+  // or a BLE scan that silently stopped while scanning_ still says true.
+  void set_disconnect_count_sensor(sensor::Sensor *s) { disconnect_count_sensor_ = s; }
+  void set_scale_last_seen_sensor(sensor::Sensor *s) { scale_last_seen_sensor_ = s; }
+  void set_adverts_seen_sensor(sensor::Sensor *s) { adverts_seen_sensor_ = s; }
+  void set_scanning_sensor(binary_sensor::BinarySensor *s) { scanning_sensor_ = s; }
+  void set_last_disconnect_sensor(text_sensor::TextSensor *s) { last_disconnect_sensor_ = s; }
+
   // Writes the tare command frame, then the handshake/poll follow-up frame
   // -- the scale doesn't actually zero until that second write lands (see
   // HANDOFF.md, "BLE protocol" section).
@@ -97,7 +107,11 @@ class TimemoreDot : public Component {
   // not NimBLE's) does the actual stop-scan-and-connect.
   void on_scan_result(const NimBLEAdvertisedDevice *device);
   void on_connect();
-  void on_disconnect();
+  // reason is NimBLE's code: BLE_HS_ERR_HCI_BASE (0x200) + the HCI
+  // disconnect reason, e.g. 0x208 supervision timeout, 0x213 remote
+  // terminated, 0x216 local host terminated.
+  void on_disconnect(int reason);
+  void on_scan_end(int reason);
   void on_notify(const uint8_t *data, size_t length);
 
  protected:
@@ -204,6 +218,24 @@ class TimemoreDot : public Component {
   std::atomic<bool> pending_connected_{false};
   std::atomic<bool> status_dirty_{false};
   std::atomic<BleStatus> pending_status_{BleStatus::WAITING_FOR_WIFI};
+
+  // Diagnostics. Written from the NimBLE host task, published from loop()
+  // under the same rule as the sensors above.
+  void publish_diagnostics_();
+  sensor::Sensor *disconnect_count_sensor_{nullptr};
+  sensor::Sensor *scale_last_seen_sensor_{nullptr};
+  sensor::Sensor *adverts_seen_sensor_{nullptr};
+  binary_sensor::BinarySensor *scanning_sensor_{nullptr};
+  text_sensor::TextSensor *last_disconnect_sensor_{nullptr};
+  std::atomic<uint32_t> disconnect_count_{0};
+  std::atomic<int> last_disconnect_reason_{0};
+  std::atomic<bool> disconnect_dirty_{false};
+  // millis() when an advert from the scale was last seen; 0 = never.
+  std::atomic<uint32_t> last_scale_seen_ms_{0};
+  // Every scan result from any device. If this stops climbing while the
+  // component is scanning, the scan itself has died.
+  std::atomic<uint32_t> adverts_seen_{0};
+  uint32_t last_diag_publish_ms_{0};
 
   // Reassembly buffer -- a single NimBLE notification isn't guaranteed to
   // land as exactly one protocol frame, so we buffer and slice frames out

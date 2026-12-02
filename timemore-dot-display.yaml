@@ -52,6 +52,10 @@ captive_portal:
 
 logger:
 
+# Diagnostics: provides the reset-reason, heap and loop-time sensors below.
+debug:
+  update_interval: 60s
+
 # ----------------------------------------------------------------------
 # Network fan-out (confirmed design decision, see HANDOFF.md "Multi-device
 # / relay considerations"): BLE peripherals like this scale only accept one
@@ -231,7 +235,9 @@ touchscreen:
 # work happened in the meantime while this stayed disabled). Picking the
 # NimBLE crash investigation back up now.
 external_components:
-  - source: github://nugeOG/timemore-dot-display@main
+  # DIAGNOSTICS BUILD -- builds from the `diagnostics` branch. To go back
+  # to the known-good firmware, see "Reverting" in README-diagnostics.md.
+  - source: github://nugeOG/timemore-dot-display@diagnostics
     components: [timemore_dot]
     refresh: always
 
@@ -285,6 +291,28 @@ sensor:
     id: wifi_signal_pct
     update_interval: 60s
 
+  # ---- Diagnostics (see README-diagnostics.md for how to read these) ----
+  # Uptime resetting = the ESP32 rebooted. Steady uptime across a lost
+  # scale = a BLE-level problem, not a crash.
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 60s
+  - platform: debug
+    free:
+      name: "Free Heap"
+    block:
+      name: "Largest Free Block"
+    loop_time:
+      name: "Max Loop Time"
+  - platform: timemore_dot
+    timemore_dot_id: dot_scale
+    disconnect_count:
+      name: "BLE Disconnects"
+    scale_last_seen:
+      name: "Scale Last Seen"
+    adverts_seen:
+      name: "BLE Adverts Seen"
+
 binary_sensor:
   - platform: timemore_dot
     timemore_dot_id: dot_scale
@@ -311,8 +339,19 @@ binary_sensor:
                 - lvgl.page.show: connected_page
               else:
                 - lvgl.page.show: disconnected_page
+  - platform: timemore_dot
+    timemore_dot_id: dot_scale
+    ble_scanning:
+      name: "BLE Scan Active"
 
 text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Reset Reason"
+  - platform: timemore_dot
+    timemore_dot_id: dot_scale
+    last_disconnect:
+      name: "Last BLE Disconnect"
   - platform: timemore_dot
     timemore_dot_id: dot_scale
     status:
@@ -334,5 +373,5 @@ packages:
   lvgl_screen:
     url: https://github.com/nugeOG/timemore-dot-display
     files: [scale-display-lvgl.yaml]
-    ref: main
+    ref: diagnostics
     refresh: always
